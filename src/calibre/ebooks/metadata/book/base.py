@@ -322,7 +322,7 @@ class Metadata:
         _data = object.__getattribute__(self, '_data')
         if field in SIMPLE_SET:
             if val is None:
-                val = copy.copy(NULL_VALUES.get(field, None))
+                val = copy.copy(NULL_VALUES.get(field))
             _data[field] = val
         elif field in TOP_LEVEL_IDENTIFIERS:
             field, val = self._clean_identifier(field, cast('str | None', val))  # identifiers are strings
@@ -332,7 +332,7 @@ class Metadata:
                 identifiers[field] = val
         elif field == 'identifiers':
             if not val:
-                val = copy.copy(NULL_VALUES.get('identifiers', None))
+                val = copy.copy(NULL_VALUES.get('identifiers'))
             self.set_identifiers(cast('dict[str, str]', val))
         elif field == 'language':
             langs = []
@@ -673,7 +673,7 @@ class Metadata:
 
         def copy_not_none(dest: Metadata, src: Metadata, attr: str) -> None:
             v = getattr(src, attr, None)
-            if v is not None and v != NULL_VALUES.get(attr, None):
+            if v is not None and v != NULL_VALUES.get(attr):
                 setattr(dest, attr, copy.deepcopy(v))
 
         unknown = _('Unknown')
@@ -1055,6 +1055,10 @@ def field_from_string(field: str, raw: str, field_metadata: FieldMetadataDict) -
             val = False
         else:
             raise ValueError(f'Unknown value for {field}: {raw}')
+    elif dt == 'enumeration':
+        allowed = field_metadata['display']['enum_values']
+        if raw and raw not in allowed:
+            raise ValueError(f'Unknown value for {field}: {raw}. Valid values: {", ".join(allowed)}')
     elif dt == 'text':
         ism = field_metadata['is_multiple']
         if ism:
@@ -1064,8 +1068,14 @@ def field_from_string(field: str, raw: str, field_metadata: FieldMetadataDict) -
             elif field == 'languages':
                 from calibre.utils.localization import canonicalize_lang
 
-                val = [canonicalize_lang(x) for x in val]
-                val = [x for x in val if x]
+                langs = []
+                for x in val:
+                    if x:
+                        lc = canonicalize_lang(x)
+                        if not lc:
+                            raise ValueError(f'Unknown language code for {field}: {x}')
+                        langs.append(lc)
+                val = langs
     if val is object:
         val = raw
     return val

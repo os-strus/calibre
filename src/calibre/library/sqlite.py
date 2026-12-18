@@ -62,7 +62,7 @@ def _py_convert_timestamp(val: bytes) -> datetime | None:
     if val:
         tzsecs = 0
         try:
-            sign = {'+': 1, '-': -1}.get(val[-6], None)
+            sign = {'+': 1, '-': -1}.get(val[-6])
             if sign is not None:
                 tzsecs = 60 * ((int(val[-5:-3]) * 60 + int(val[-2:])) * sign)
             year = int(val[0:4])
@@ -192,7 +192,7 @@ class AumSortedConcatenate:
 
     def step(self, ndx: int, author: str | None, sort: str, link: str) -> None:
         if author is not None:
-            self.ans[ndx] = ':::'.join((author, sort, link))  # ruff: ignore[static-join-to-f-string]
+            self.ans[ndx] = ':::'.join((author, sort, link))  # ruff: ignore[unnecessary-str-join]
 
     def finalize(self) -> str | None:
         try:

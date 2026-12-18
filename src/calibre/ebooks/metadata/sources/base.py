@@ -4,6 +4,7 @@
 
 from __future__ import absolute_import, division, print_function, unicode_literals
 
+import math
 import re
 import threading
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -82,8 +83,14 @@ class InternalMetadataCompareKeyGen:
         * Prefer results with a cached cover URL
         * Prefer results with all available fields filled in
         * Prefer results with the same language as the current user interface language
-        * Prefer results that are an exact title match to the query
-        * Prefer results with longer comments (greater than 10% longer)
+        * Prefer results whose title matches the query title, after both are
+          normalized by lowercasing, removing a leading "the", "a", "an",
+          "of" or "and", removing a trailing parenthesized suffix and
+          collapsing whitespace. So, for example, "The Moon" and
+          "Moon (Workbook)" are considered to match. Authors are not compared.
+        * Prefer results with longer comments. Comment lengths are grouped
+          into bands that are about 10% wide, so that small differences in
+          length are ignored. Results with no comments come last.
         * Use the relevance of the result as reported by the metadata source's search
            engine
     """
@@ -110,18 +117,18 @@ class InternalMetadataCompareKeyGen:
 
         self.base = (same_identifier, has_cover, all_fields, language, exact_title)
         self.comments_len = len((mi.comments or '').strip())
+        # Use fixed bands rather than comparing lengths pairwise so that the
+        # ordering is consistent (transitive)
+        self.comments_band = int(math.log(self.comments_len, 1.1)) if self.comments_len else -1
         self.extra = getattr(mi, 'source_relevance', 0)
 
     def compare_to_other(self, other: InternalMetadataCompareKeyGen) -> int:
         a = cmp(self.base, other.base)
         if a != 0:
             return a
-        cx, cy = self.comments_len, other.comments_len
-        if cx and cy:
-            t = (cx + cy) / 20
-            delta = cy - cx
-            if abs(delta) > t:
-                return -1 if delta < 0 else 1
+        a = cmp(other.comments_band, self.comments_band)
+        if a != 0:
+            return a
         return cmp(self.extra, other.extra)
 
     def __eq__(self, other: InternalMetadataCompareKeyGen) -> bool:  # ty: ignore[incompatible-method-override]
@@ -167,7 +174,7 @@ def load_caches(dump: dict[str, CachesDump]) -> None:
 
     plugins = list(metadata_plugins(['identify']))
     for p in plugins:
-        cache = dump.get(p.name, None)
+        cache = dump.get(p.name)
         if cache:
             p.load_caches(cache)
 
@@ -264,12 +271,14 @@ class Source(Plugin):
     #: ISBNs will be ignored
     prefer_results_with_isbn = True
 
-    #: If set to True this source uses the Camoufox browser shared by all
+    #: If set to True this source uses the Camoucat browser shared by all
     #: metadata downloads, see :mod:`calibre.web.automate.metadata`, which is
     #: then started before metadata is downloaded, so that it is ready in time.
     #: Such sources are also waited for longer after the first result from any
-    #: source arrives, since downloading with a browser is slow.
-    uses_camoufox_worker = False
+    #: source arrives, since downloading with a browser is slow. The browser
+    #: was formerly known as Camoufox and uses_camoufox_worker, the old name
+    #: of this attribute, is still honoured.
+    uses_camoucat_worker = False
 
     if TYPE_CHECKING:
         #: Seconds taken by the last identify() run, set by :func:`calibre.ebooks.metadata.sources.identify.identify`
@@ -393,12 +402,12 @@ class Source(Plugin):
             if only_first_author:
                 authors = authors[:1]
             for au in authors:
-                has_comma = ',' in au
+                if ',' in au:
+                    # au probably in ln, fn form
+                    ln, sep, fn = au.partition(',')
+                    au = fn + ' ' + ln
                 au = replace_pat.sub(' ', au)
                 parts = au.split()
-                if has_comma:
-                    # au probably in ln, fn form
-                    parts = parts[1:] + parts[:1]
                 for tok in parts:
                     tok = remove_pat.sub('', tok).strip()
                     if len(tok) > 2 and tok.lower() not in ('von', 'van', _('Unknown').lower()):
@@ -432,7 +441,7 @@ class Source(Plugin):
                     # Remove hyphens only if they have whitespace before them
                     (r'(\s-)', ' '),
                     # Replace other special chars with a space
-                    (r'''[:,;!@$%^&*(){}.`~"\s\[\]/]《》「」“”''', ' '),
+                    (r'''[:,;!@$%^&*(){}.`~"\s\[\]/《》「」“”]''', ' '),
                 ]
             ]
 

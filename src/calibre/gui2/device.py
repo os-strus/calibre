@@ -910,7 +910,7 @@ class DeviceManager(Thread):  # {{{
         d = self.dynamic_plugins.get(name, None)
         if d:
             return getattr(d, method)(*args, **kwargs)
-        return kwargs.get('default', None)
+        return kwargs.get('default')
 
     # The dynamic plugin methods below must be called on the GUI thread. They
     # will switch to the device thread before calling the plugin.
@@ -1577,6 +1577,7 @@ class DeviceMixin:  # {{{
                     data,
                     cast('int', dev.THUMBNAIL_WIDTH),
                     dev.THUMBNAIL_HEIGHT,
+                    compression_quality=dev.THUMBNAIL_COMPRESSION_QUALITY,
                     preserve_aspect_ratio=False,
                 )
             except Exception:
@@ -1595,7 +1596,8 @@ class DeviceMixin:  # {{{
             ids = list(dynamic.get('catalogs_to_be_synced', set())) if send_ids is None else send_ids
             ids = [id for id in ids if self.current_db.has_id(id)]
             with BusyCursor():
-                files, _auto_ids = self.library_view._model.get_preferred_formats_from_ids(ids, settings.format_map, exclude_auto=do_auto_convert)
+                # Do not exclude books needing conversion so that files stays aligned with ids
+                files, _auto_ids = self.library_view._model.get_preferred_formats_from_ids(ids, settings.format_map)
             auto = []
             if do_auto_convert and _auto_ids:
                 for id in _auto_ids:
@@ -1634,7 +1636,7 @@ class DeviceMixin:  # {{{
                     self.location_manager.free[1]: 'carda',
                     self.location_manager.free[2]: 'cardb',
                 }
-                on_card = space.get(max(space.keys()), None)
+                on_card = space.get(max(space.keys()))
                 self.upload_books(files, names, metadata, on_card=on_card, memory=(files, remove))
                 self.status_bar.show_message(_('Sending catalogs to device.'), 5000)
 
@@ -1666,7 +1668,8 @@ class DeviceMixin:  # {{{
             ids = list(self.news_to_be_synced) if send_ids is None else send_ids
             ids = [book_id for book_id in ids if self.current_db.has_id(book_id)]
             with BusyCursor():
-                files, _auto_ids = self.library_view._model.get_preferred_formats_from_ids(ids, settings.format_map, exclude_auto=do_auto_convert)
+                # Do not exclude books needing conversion so that files stays aligned with ids
+                files, _auto_ids = self.library_view._model.get_preferred_formats_from_ids(ids, settings.format_map)
             auto = []
             if do_auto_convert and _auto_ids:
                 for book_id in _auto_ids:
@@ -1684,18 +1687,21 @@ class DeviceMixin:  # {{{
                     autos = [self.current_db.new_api.field_for('title', book_id) for book_id in auto]
                     if self.auto_convert_question(_('Auto convert the following books before uploading to the device?'), autos):
                         self.iactions['Convert Books'].auto_convert_news(auto, format)
-            files = [f for f in files if f is not None]
-            if not files:
+            # Only send, name and delete the books that actually have a file to send
+            to_send = [(book_id, f) for book_id, f in zip(ids, files) if f is not None]
+            if not to_send:
                 self.news_to_be_synced = set()
                 return
+            ids = [book_id for book_id, f in to_send]
+            files = [f for book_id, f in to_send]
             metadata = self.library_view._model.metadata_for(ids)
             names = []
-            for book_id, mi in zip(ids, metadata):
+            for book_id, mi, f in zip(ids, metadata, files):
                 prefix = ascii_filename(mi.title)
                 if not isinstance(prefix, str):
                     prefix = prefix.decode(preferred_encoding, 'replace')
                 prefix = ascii_filename(prefix)
-                names.append(f'{prefix}_{book_id}{os.path.splitext(files[-1])[1]}')
+                names.append(f'{prefix}_{book_id}{os.path.splitext(f)[1]}')
                 self.update_thumbnail(mi)
             self.news_to_be_synced = set()
             if config['upload_news_to_device'] and files:
@@ -1705,7 +1711,7 @@ class DeviceMixin:  # {{{
                     self.location_manager.free[1]: 'carda',
                     self.location_manager.free[2]: 'cardb',
                 }
-                on_card = space.get(max(space.keys()), None)
+                on_card = space.get(max(space.keys()))
                 try:
                     total_size = sum(os.stat(f).st_size for f in files)
                 except Exception:

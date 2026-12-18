@@ -4,7 +4,6 @@
 Transform OEB content into RTF markup
 """
 
-import io
 import os
 import re
 from binascii import hexlify
@@ -13,6 +12,7 @@ from typing import TYPE_CHECKING
 from lxml import etree
 
 from calibre.ebooks.metadata import authors_to_string
+from calibre.ebooks.metadata.rtf import txt2rtf
 from calibre.utils.img import save_cover_data_to
 from calibre.utils.imghdr import identify
 
@@ -73,26 +73,6 @@ TODO:
     * Tables
     * Fonts
 '''
-
-
-def txt2rtf(text: str) -> str:
-    buf = io.StringIO()
-    for x in text:
-        val = ord(x)
-        if x in '\\{}':
-            buf.write('\\' + x)
-        elif val == 160:
-            buf.write(r'\~')
-        elif val <= 127:
-            buf.write(x)
-        elif val <= 0xFFFF:
-            # \u takes a signed 16-bit value, ? is the single (\uc1) fallback character
-            buf.write(f'\\u{val - 0x10000 if val > 0x7FFF else val}?')
-        else:
-            # Characters outside the BMP are written as a UTF-16 surrogate pair
-            val -= 0x10000
-            buf.write(f'\\u{(0xD800 | (val >> 10)) - 0x10000}?\\u{(0xDC00 | (val & 0x3FF)) - 0x10000}?')
-    return buf.getvalue()
 
 
 class RTFMLizer:
@@ -290,11 +270,11 @@ class RTFMLizer:
                 text += f'{block_start} SPECIAL_IMAGE-{src}-REPLACE_ME {block_end}'
                 self.note_content(src)
 
-        single_tag = SINGLE_TAGS.get(tag, None)
+        single_tag = SINGLE_TAGS.get(tag)
         if single_tag:
             text += single_tag
 
-        rtf_tag = TAGS.get(tag, None)
+        rtf_tag = TAGS.get(tag)
         if rtf_tag and rtf_tag not in tag_stack:
             tag_count += 1
             text += f'{{{rtf_tag}\n'

@@ -1209,7 +1209,8 @@ class Amazon(Source):
     has_html_comments = True
     supports_gzip_transfer_encoding = True
     prefer_results_with_isbn = False
-    uses_camoufox_worker = True
+    # uses_camoufox_worker is the name used by calibre < 9.22, which this plugin is also used by, see minimum_calibre_version
+    uses_camoucat_worker = uses_camoufox_worker = True
 
     AMAZON_DOMAINS = {
         'com': _('US'),
@@ -1454,9 +1455,6 @@ class Amazon(Source):
                     mi.title = q
                     break
 
-    def get_website_domain(self, domain: str) -> str:
-        return {'uk': 'co.uk', 'jp': 'co.jp', 'br': 'com.br', 'au': 'com.au'}.get(domain, domain)
-
     def create_query(
         self, log: Log, title: str | None = None, authors: Sequence[str] | None = None, identifiers: Identifiers | None = None
     ) -> tuple[list[str], str, str, bool]:  # {{{
@@ -1472,7 +1470,7 @@ class Amazon(Source):
         if idomain is not None:
             domain = idomain
 
-        isbn = check_isbn(identifiers.get('isbn', None))
+        isbn = check_isbn(identifiers.get('isbn'))
         if asin is not None:
             return [asin], 'aps', domain, True
         if isbn is not None:

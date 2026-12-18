@@ -49,10 +49,10 @@ if TYPE_CHECKING:
     from calibre.scraper.qt import Browser as QtBrowser
     from calibre.utils.browser import Browser as MechanizeBrowser
     from calibre.utils.logging import Log
-    from calibre.web.automate.recipes import Browser as CamoufoxBrowser
+    from calibre.web.automate.recipes import Browser as CamoucatBrowser
     from calibre.web.feeds import Article, IndexArticle
 
-    type NewsBrowser = MechanizeBrowser | CamoufoxBrowser | QtBrowser
+    type NewsBrowser = MechanizeBrowser | CamoucatBrowser | QtBrowser
 
     class BrowserKw(TypedDict, total=False):
         honor_time: bool
@@ -60,6 +60,11 @@ if TYPE_CHECKING:
         user_agent: str
         verify_ssl_certificates: bool
         handle_refresh: bool
+
+
+# The values of BasicNewsRecipe.browser_type that mean using the Camoucat
+# browser, 'camoufox' is its name from before it was renamed
+CAMOUCAT_BROWSER_TYPES = frozenset(('camoucat', 'camoufox'))
 
 
 def classes(classes: str) -> dict[str, dict[str, Callable[[str | None], object]]]:
@@ -150,7 +155,11 @@ class BasicNewsRecipe(Recipe):
     #: Can be either ``[url1, url2, ...]`` or ``[('title1', url1), ('title2', url2),...]``
     feeds = None
 
-    #: Max number of characters in the short description
+    #: Approximate maximum number of characters in the short description.
+    #: To avoid truncating in the middle of an HTML entity or tag, the
+    #: description can extend up to 50 characters past this length to
+    #: end at a nearby semicolon or closing angle bracket. An ellipsis
+    #: is appended when text is omitted.
     summary_length = 500
 
     #: Convenient flag to disable loading of stylesheets for websites
@@ -208,17 +217,29 @@ class BasicNewsRecipe(Recipe):
     #:                     will keep all divs with id="article-image" and spans
     #:                     with class="important"
     #:
+    #: Note that a matching element can still be lost if the cleanup algorithm
+    #: removes one of its ancestors. In that case, match the ancestor instead,
+    #: for example, to keep a section that contains the image div as a direct child::
+    #:
+    #:   auto_cleanup_keep = '//section[div[@id="article-image"]]'
+    #:
+    #: For more complex layouts, use :attr:`keep_only_tags` and
+    #: :attr:`remove_tags` instead of automatic cleanup.
     auto_cleanup_keep = None
 
     #: Specify any extra :term:`CSS` that should be added to downloaded :term:`HTML` files.
     #: It will be inserted into `<style>` tags, just before the closing
-    #: `</head>` tag thereby overriding all :term:`CSS` except that which is
-    #: declared using the style attribute on individual :term:`HTML` tags.
+    #: `</head>` tag. The normal CSS cascade rules still apply, so it will
+    #: override only those rules in the downloaded :term:`HTML` that have the same
+    #: or lower specificity. For example, a rule using a class selector in
+    #: extra_css will not override a rule for the same element using an id
+    #: selector. Styles declared using the style attribute on individual
+    #: :term:`HTML` tags are also not overridden.
     #: Note that if you want to programmatically generate the extra_css override
     #: the :meth:`get_extra_css()` method instead.
     #: For example::
     #:
-    #:     extra_css = '.heading { font: serif x-large }'
+    #:     extra_css = '.heading { font: x-large serif; }'
     #:
     extra_css = None
 
@@ -237,8 +258,12 @@ class BasicNewsRecipe(Recipe):
     #:
     #: will match all URLs that have `page=some number` in them.
     #:
-    #: Only one of :attr:`BasicNewsRecipe.match_regexps` or
-    #: :attr:`BasicNewsRecipe.filter_regexps` should be defined.
+    #: You can use both :attr:`BasicNewsRecipe.match_regexps` and
+    #: :attr:`BasicNewsRecipe.filter_regexps` together. In that case,
+    #: :attr:`BasicNewsRecipe.filter_regexps` is checked first and any link that
+    #: matches it is excluded. Of the remaining links, all are followed if
+    #: :attr:`BasicNewsRecipe.match_regexps` is empty, otherwise only links that
+    #: match at least one of its patterns are followed.
     match_regexps = []
 
     #: List of regular expressions that determines which links to ignore.
@@ -249,8 +274,12 @@ class BasicNewsRecipe(Recipe):
     #:
     #: will remove all URLs that have `ads.doubleclick.net` in them.
     #:
-    #: Only one of :attr:`BasicNewsRecipe.match_regexps` or
-    #: :attr:`BasicNewsRecipe.filter_regexps` should be defined.
+    #: You can use both :attr:`BasicNewsRecipe.match_regexps` and
+    #: :attr:`BasicNewsRecipe.filter_regexps` together. In that case,
+    #: :attr:`BasicNewsRecipe.filter_regexps` is checked first and any link that
+    #: matches it is excluded. Of the remaining links, all are followed if
+    #: :attr:`BasicNewsRecipe.match_regexps` is empty, otherwise only links that
+    #: match at least one of its patterns are followed.
     filter_regexps = []
 
     #: Recipe specific options to control the conversion of the downloaded
@@ -316,6 +345,12 @@ class BasicNewsRecipe(Recipe):
     #:     keep_only_tags = [dict(id=['content', 'heading'])]
     #:
     #: will keep only tags that have an `id` attribute of `"content"` or `"heading"`.
+    #: Note that every matching tag is moved into the new `<body>` individually, so
+    #: the example assumes the two tags are not nested. If the heading is inside
+    #: the content tag, it will be moved out of it and end up after the content.
+    #: In that case, select only the outer tag, for example::
+    #:
+    #:     keep_only_tags = [dict(id='content')]
     keep_only_tags = []
 
     #: List of :term:`regexp` substitution rules to run on the downloaded :term:`HTML`.
@@ -357,14 +392,16 @@ class BasicNewsRecipe(Recipe):
             }
     '''
 
-    #: By default, calibre will use a default image for the masthead (Kindle only).
+    #: By default, calibre will use a default image for the masthead.
+    #: The masthead is displayed at the top of the generated issue index,
+    #: including in EPUB output. It is also used as the masthead for Kindle periodicals.
     #: Override this in your recipe to provide a URL to use as a masthead.
     masthead_url = None
 
     #: By default, the cover image returned by get_cover_url() will be used as
     #: the cover for the periodical.  Overriding this in your recipe instructs
-    #: calibre to render the downloaded cover into a frame whose width and height
-    #: are expressed as a percentage of the downloaded cover.
+    #: calibre to render the downloaded cover into a frame, specified as
+    #: (horizontal margin in pixels, vertical margin in pixels, border color).
     #: cover_margins = (10, 15, '#ffffff') pads the cover with a white margin
     #: 10px on the left and right, 15px on the top and bottom.
     #: Color names are defined `here <https://www.imagemagick.org/script/color.php>`_.
@@ -376,8 +413,11 @@ class BasicNewsRecipe(Recipe):
     #: The string will be used as the disabled message
     recipe_disabled = None
 
-    #: Ignore duplicates of articles that are present in more than one section.
-    #: A duplicate article is an article that has the same title and/or URL.
+    #: Ignore duplicate articles, both within a single section and across sections.
+    #: A duplicate article is an article that has the same title and/or URL. Only the
+    #: first occurrence of an article is kept and each article is compared only
+    #: with the articles that have been kept. If different articles can share a
+    #: title, use ``{'url'}`` to compare only URLs.
     #: To ignore articles with the same title, set this to::
     #:
     #:   ignore_duplicate_articles = {'title'}
@@ -395,8 +435,10 @@ class BasicNewsRecipe(Recipe):
     # image sizes. Note that if compression is enabled PNG images are converted
     # to JPEG.
 
-    #: Set this to False to ignore all scaling and compression parameters and
-    #: pass images through unmodified. If True and the other compression
+    #: Set this to False to ignore all scaling and compression parameters.
+    #: Note that images that are not in the PNG or JPEG formats are always
+    #: converted, for example, animated GIF images are saved as static PNG
+    #: images, regardless of this setting. If True and the other compression
     #: parameters are left at their default values, images will be scaled to fit
     #: in the screen dimensions set by the output profile and compressed to size at
     #: most (w * h)/16 where w x h are the scaled image dimensions.
@@ -460,13 +502,15 @@ class BasicNewsRecipe(Recipe):
     #: uses the Qt Networking backend. Both 'webengine' and 'qt' support HTTP/2, which mechanize does not and
     #: are thus harder to fingerprint for bot protection services.
     #:
-    #: For a site that defeats all of those, use 'camoufox', which downloads and drives a real Firefox based
+    #: For a site that defeats all of those, use 'camoucat', which downloads and drives a real Firefox based
     #: browser built to hide the fact that it is automated. It is by far the heaviest of the four: it downloads
     #: the browser on first use, warms it up by visiting a few commonly browsed sites before starting on your
     #: feeds, and actually navigates to every article, running its scripts, rather than just requesting it.
     #: In exchange, the articles are fetched exactly as a person browsing the site would fetch them, and their
     #: images come out of the browser without being downloaded a second time. Note that it ignores any user
-    #: agent you set, since it uses one that matches the rest of the fingerprint it presents.
+    #: agent you set, since it uses one that matches the rest of the fingerprint it presents. The browser was
+    #: formerly known as Camoufox, and 'camoufox' is accepted as well, which is what the builtin recipes use,
+    #: as they are also used by calibre versions that predate the new name.
     browser_type = 'mechanize'
 
     #: Set to False if you do not want to use gzipped transfers with the mechanize browser.
@@ -515,15 +559,17 @@ class BasicNewsRecipe(Recipe):
         is normally `None`. If you want your recipe to download a masthead for the e-book
         override this method in your subclass, or set the member variable `self.masthead_url`
         before this method is called.
-        Masthead images are used in Kindle MOBI files.
+        Masthead images are displayed at the top of the generated issue index,
+        including in EPUB output, and are also used as the masthead for Kindle periodicals.
         """
         return getattr(self, 'masthead_url', None)
 
     def get_feeds(self) -> Sequence[str | bytes | tuple[str | bytes | None, str | bytes]]:
         """
         Return a list of :term:`RSS` feeds to fetch for this profile. Each element of the list
-        must be a 2-element tuple of the form (title, url). If title is None or an
-        empty string, the title from the feed is used. This method is useful if your recipe
+        can be either a feed URL or a 2-element tuple of the form (title, url). A bare URL
+        uses the title from the feed. A tuple lets the recipe override the title. If
+        title is None or an empty string, the title from the feed is used. This method is useful if your recipe
         needs to do some processing to figure out the list of feeds to download. If
         so, override in your subclass.
         """
@@ -590,10 +636,12 @@ class BasicNewsRecipe(Recipe):
                     ('My-Header2', 'two'),
                 ]
                 # Set some cookies
-                br.set_cookie('name', 'value')
+                br.set_cookie('name', 'value', domain='.mydomain.com')
                 br.set_cookie('name2', 'value2', domain='.mydomain.com')
                 # Make a POST request with some data
-                br.open('https://someurl.com', {'username': 'def', 'password': 'pwd'}).read()
+                from urllib.parse import urlencode
+                data = urlencode({'username': 'def', 'password': 'pwd'}).encode('ascii')
+                br.open('https://someurl.com', data).read()
                 # Do a login via a simple web form (only supported with mechanize browsers)
                 if self.username is not None and self.password is not None:
                     br.open('https://www.nytimes.com/auth/login')
@@ -609,10 +657,10 @@ class BasicNewsRecipe(Recipe):
             ua = getattr(self, 'last_used_user_agent', None) or self.calibre_most_common_ua or random_user_agent(allow_ie=False)
             kwargs['user_agent'] = self.last_used_user_agent = ua
         self.log('Using user agent:', kwargs['user_agent'])
-        if self.browser_type == 'camoufox':
-            from calibre.web.automate.recipes import Browser as CamoufoxBrowser
+        if self.browser_type in CAMOUCAT_BROWSER_TYPES:
+            from calibre.web.automate.recipes import Browser as CamoucatBrowser
 
-            return CamoufoxBrowser(
+            return CamoucatBrowser(
                 user_agent=kwargs['user_agent'],
                 verify_ssl_certificates=kwargs.get('verify_ssl_certificates', False),
                 # A tab per download thread, so that the images of an article
@@ -634,7 +682,7 @@ class BasicNewsRecipe(Recipe):
 
     def warmup_excluded_domains(self) -> set[str]:
         """
-        The domains the 'camoufox' browser must stay away from while warming
+        The domains the 'camoucat' browser must stay away from while warming
         itself up, so that the first time it is seen by the site being
         downloaded from is as part of the download proper. By default these
         are the domains of any statically declared feeds.
@@ -809,6 +857,16 @@ class BasicNewsRecipe(Recipe):
         of it.
 
         `url_or_raw`: Either a URL or the downloaded index page as a string
+
+        `raw`: If True, return the downloaded data (or `url_or_raw` itself if it is not a URL)
+        as is, without decoding, saving or parsing it. In this case `save_raw` is ignored.
+        To preserve the original bytes of a downloaded page, use `raw=True` and write the result
+        to a file yourself.
+
+        `as_tree`: If True, return an lxml tree instead of a BeautifulSoup object.
+
+        `save_raw`: Path to a file in which to save the decoded and cleaned up HTML, encoded as UTF-8,
+        just before it is parsed. Note that encoding declarations will have been removed from it.
         """
         if re.match((rb'\w+://' if isinstance(url_or_raw, bytes) else r'\w+://'), url_or_raw):  # ty: ignore[no-matching-overload]
             # We may be called in a thread (in the skip_ad_pages method), so
@@ -849,7 +907,12 @@ class BasicNewsRecipe(Recipe):
 
     def extract_readable_article(self, html: str, url: str) -> str:
         """
-        Extracts main article content from 'html', cleans up and returns as a (article_html, extracted_title) tuple.
+        Extracts main article content from 'html', cleans it up and returns it
+        as a single string containing the cleaned article HTML. The extracted
+        title is included in the HTML. For example::
+
+            article_html = self.extract_readable_article(html, url)
+
         Based on the original readability algorithm by Arc90.
         """
         from lxml.html import HtmlElement, tostring
@@ -897,8 +960,13 @@ class BasicNewsRecipe(Recipe):
 
         `index`: A list of titles.
 
-        `weights`: A dictionary that maps weights to titles. If any titles
-        in index are not in weights, they are assumed to have a weight of 0.
+        `weights`: A dictionary that maps each title to its numeric weight.
+        Titles in index that are not in weights are assumed to have a weight
+        of 0. Titles with lower weights come first. For example::
+
+            self.sort_index_by(['Sport', 'News', 'Other'], {'Sport': 2, 'News': -1})
+
+        returns ``['News', 'Other', 'Sport']``.
         """
         weights = defaultdict(int, weights)
         index.sort(key=lambda x: weights[x])
@@ -921,6 +989,12 @@ class BasicNewsRecipe(Recipe):
             'title'       : article title,
             'url'         : URL of print version,
             'date'        : The publication date of the article as a string,
+                            this is only used for display,
+            'timestamp'   : (Optional) The publication time of the article in
+                            seconds since the Unix epoch. This is used by
+                            :attr:`oldest_article` to skip old articles. If
+                            not specified, the current time is used, so
+                            the article is never skipped as too old,
             'description' : A summary of the article
             'content'     : The full article (can be an empty string). Obsolete
                             do not use, instead save the content to a temporary
@@ -929,7 +1003,9 @@ class BasicNewsRecipe(Recipe):
             }
 
         For an example, see the recipe for downloading `The Atlantic`.
-        In addition, you can add 'author' for the author of the article.
+        In addition, you can add 'author' for the author of the article and
+        'id' for a unique identifier for the article. If two articles in the same
+        section have the same id, only the first one is used.
 
         If you want to abort processing for some reason and have
         calibre show the user a simple message instead of an error, call
@@ -952,6 +1028,10 @@ class BasicNewsRecipe(Recipe):
         every article URL. It should return the path to a file on the filesystem
         that contains the article HTML. That file is processed by the recursive
         HTML fetching engine, so it can contain links to pages/images on the web.
+        Note that calibre reads and then deletes the file at the returned path.
+        So only return a temporary file that calibre may remove. To keep an
+        existing file, return its contents using the ``data`` key instead, as
+        described below.
         Alternately, you can return a dictionary of the form:
         {'data': <HTML data>, 'url': <the resolved URL of the article>}. This avoids
         needing to create temporary files. The `url` key in the dictionary is useful if
@@ -1040,6 +1120,21 @@ class BasicNewsRecipe(Recipe):
             if self.needs_subscription != 'optional':
                 raise ValueError(_('The "%s" recipe needs a username and password.') % self.title)
 
+        # Resolve the recipe specific options before calling get_browser() so that it can use them
+        self.recipe_specific_options_metadata = rso = self.recipe_specific_options or {}
+        self.recipe_specific_options = {k: rso[k]['default'] for k in rso if 'default' in rso[k]}
+        for x in options.recipe_specific_option or ():
+            k, sep, v = x.partition(':')
+            if not sep:
+                raise ValueError(f'{x} is not a valid recipe specific option')
+            if k not in rso:
+                raise KeyError(f'{k} is not an option supported by: {self.title}')
+            self.recipe_specific_options[k] = v
+        if self.recipe_specific_options:
+            log('Recipe specific options:')
+            for k, v in self.recipe_specific_options.items():
+                log(' ', f'{k} = {v}')
+
         self.browser = self.get_browser()
         self.image_map, self.image_counter = {}, 1
         self.css_map = {}
@@ -1096,24 +1191,14 @@ class BasicNewsRecipe(Recipe):
 
         if self.delay > 0:
             self.simultaneous_downloads = 1
+        # Time of the last fetch across all articles, so that delay is
+        # respected between successive articles as well
+        self.last_article_fetch_at = 0.0
 
         self.navbar = templates.TouchscreenNavBarTemplate() if self.touchscreen else templates.NavBarTemplate()
         self.failed_downloads = []
         self.partial_failures = []
         self.aborted_articles = []
-        self.recipe_specific_options_metadata = rso = self.recipe_specific_options or {}
-        self.recipe_specific_options = {k: rso[k]['default'] for k in rso if 'default' in rso[k]}
-        for x in options.recipe_specific_option or ():
-            k, sep, v = x.partition(':')
-            if not sep:
-                raise ValueError(f'{x} is not a valid recipe specific option')
-            if k not in rso:
-                raise KeyError(f'{k} is not an option supported by: {self.title}')
-            self.recipe_specific_options[k] = v
-        if self.recipe_specific_options:
-            log('Recipe specific options:')
-            for k, v in self.recipe_specific_options.items():
-                log(' ', f'{k} = {v}')
 
     def _postprocess_html(self, soup: Soup, first_fetch: bool, job_info: tuple[str, int, int, int] | None) -> Soup:
         if self.no_stylesheets:
@@ -1250,7 +1335,10 @@ class BasicNewsRecipe(Recipe):
         templ = templates.TouchscreenIndexTemplate if self.touchscreen else templates.IndexTemplate
         templ = templ(lang=self.lang_for_html)
         css = self.template_css + '\n\n' + (self.get_extra_css() or '')
-        timefmt = self.timefmt
+        timefmt: str | None = self.timefmt
+        if self.touchscreen and timefmt == BasicNewsRecipe.timefmt:
+            # Use the touchscreen template's own default date format
+            timefmt = None
         return templ.generate(self.title, 'mastheadImage.jpg', timefmt, feeds, extra_css=css).render(doctype='xhtml')
 
     @classmethod
@@ -1325,7 +1413,12 @@ class BasicNewsRecipe(Recipe):
         fetcher.image_url_processor = self.image_url_processor
         if preloaded is not None:
             fetcher.preloaded_urls[url] = preloaded
-        res, path, failures = fetcher.start_fetch(url), fetcher.downloaded_paths, fetcher.failed_links
+        fetcher.last_fetch_at = self.last_article_fetch_at
+        try:
+            res = fetcher.start_fetch(url)
+        finally:
+            self.last_article_fetch_at = max(self.last_article_fetch_at, fetcher.last_fetch_at)
+        path, failures = fetcher.downloaded_paths, fetcher.failed_links
         if not res or not os.path.exists(res):
             msg = _('Could not fetch article.') + ' '
             if self.debug:
@@ -1365,14 +1458,14 @@ class BasicNewsRecipe(Recipe):
         remove = []
         for f in feeds:
             for article in f:
-                for key in self.ignore_duplicate_articles or ():
-                    val = getattr(article, key)
-                    seen = seen_keys[key]
-                    if val:
-                        if val in seen:
-                            remove.append((f, article))
-                        else:
-                            seen.add(val)
+                keys = [(key, val) for key in self.ignore_duplicate_articles or () if (val := getattr(article, key))]
+                if any(val in seen_keys[key] for key, val in keys):
+                    remove.append((f, article))
+                else:
+                    # Only kept articles are recorded, so that a discarded
+                    # duplicate cannot cause later articles to be discarded
+                    for key, val in keys:
+                        seen_keys[key].add(val)
 
         for feed, article in remove:
             self.log.debug(f'Removing duplicate article: {article.title} from section: {feed.title}')
@@ -1439,18 +1532,23 @@ class BasicNewsRecipe(Recipe):
                 art_dir = os.path.join(feed_dir, f'article_{a}')
                 if not os.path.isdir(art_dir):
                     os.makedirs(art_dir)
-                try:
-                    url = self.print_version(article.url)  # ty: ignore[invalid-argument-type]
-                except NotImplementedError:
-                    url = article.url
-                except Exception:
-                    self.log.exception('Failed to find print version for: ' + article.url)  # ty: ignore[unsupported-operator]
+                use_embedded = self.use_embedded_content or (self.use_embedded_content is None and feed.has_embedded_content())
+                if use_embedded and not article.url:
+                    # Articles with embedded content do not need a URL
                     url = None
-                if not url:
-                    continue
+                else:
+                    try:
+                        url = self.print_version(article.url)  # ty: ignore[invalid-argument-type]
+                    except NotImplementedError:
+                        url = article.url
+                    except Exception:
+                        self.log.exception('Failed to find print version for: ' + article.url)  # ty: ignore[unsupported-operator]
+                        url = None
+                    if not url:
+                        continue
                 func, arg = (
                     (self.fetch_embedded_article, article)
-                    if self.use_embedded_content or (self.use_embedded_content is None and feed.has_embedded_content())
+                    if use_embedded
                     else ((self.fetch_obfuscated_article if self.articles_are_obfuscated else self.fetch_article), url)
                 )
                 req = WorkRequest(
@@ -1749,8 +1847,9 @@ class BasicNewsRecipe(Recipe):
                         self.play_order_counter += 1
                         po = self.play_order_counter
                     arelpath = f'{adir}index.html'
-                    for curl in self.canonicalize_internal_url(a.orig_url, is_link=False):
-                        aumap[curl].add(arelpath)
+                    if a.orig_url:
+                        for curl in self.canonicalize_internal_url(a.orig_url, is_link=False):
+                            aumap[curl].add(arelpath)
                     article_toc_entry = parent.add_item(
                         arelpath,
                         None,
@@ -1953,7 +2052,7 @@ class BasicNewsRecipe(Recipe):
                 if isinstance(item, (NavigableString, CData)):
                     strings.append(item.string)
                 elif isinstance(item, Tag):
-                    res = self.tag_to_string(item)
+                    res = self.tag_to_string(item, use_alt=use_alt, normalize_whitespace=normalize_whitespace)
                     if res:
                         strings.append(res)
                     elif use_alt:
@@ -2022,7 +2121,13 @@ class BasicNewsRecipe(Recipe):
                         articles = self.article_url_map.get(curl)
                         if articles:
                             arelpath = min(articles, key=numeric_sort_key)
-                            a.set('href', item.relhref(arelpath))
+                            href = item.relhref(arelpath)
+                            frag = urlsplit(url).fragment
+                            if frag:
+                                target = oeb.manifest.hrefs.get(arelpath)
+                                if target is not None and isinstance(target.data, etree._Element) and target.data.xpath('//*[@id=$frag]', frag=frag):
+                                    href += '#' + frag
+                            a.set('href', href)
                             if a.text and len(a) == 0:
                                 a.text = a.text + '·'  # mark as local link
                             if url not in seen:

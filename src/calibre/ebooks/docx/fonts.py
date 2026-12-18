@@ -53,13 +53,6 @@ def weight_key(font: FontFace) -> int:
         return abs({'normal': 400, 'bold': 700}.get(w, 1000000) - 400)
 
 
-def get_best_font(fonts: Iterable[FontFace], style: str, stretch: str) -> FontFace | None:
-    try:
-        return min(find_fonts_matching(fonts, style, stretch), key=weight_key)
-    except Exception:
-        pass
-
-
 class Family:
     def __init__(self, elem: _Element, embed_relationships: dict[str, str], XPath: XPathFunc, get: AttrGetter) -> None:
         # Family objects are only created for w:font elements that have w:name
@@ -105,7 +98,7 @@ class Family:
             'modern': 'monospace',
             'decorative': 'fantasy',
             'script': 'cursive',
-        }.get(self.generic_family, None)
+        }.get(self.generic_family)
         self.css_generic_family = self.css_generic_family or self.panose_name or 'serif'
 
 

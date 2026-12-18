@@ -89,12 +89,14 @@ def is_worker_alive(workers: Iterable[Worker]) -> bool:
 # Sources that download using the shared browser can take much longer than the
 # wait after the first result, since the first download of a session waits for
 # the browser to launch and warm up, so they get this long instead
-CAMOUFOX_WAIT_AFTER_FIRST_RESULT = 120  # seconds
+CAMOUCAT_WAIT_AFTER_FIRST_RESULT = 120  # seconds
 
 
 def wait_after_first_result(plugin: Source, wait_time: float) -> float:
-    if getattr(plugin, 'uses_camoufox_worker', False):
-        return max(wait_time, CAMOUFOX_WAIT_AFTER_FIRST_RESULT)
+    from calibre.web.automate import uses_camoucat_worker
+
+    if uses_camoucat_worker(plugin):
+        return max(wait_time, CAMOUCAT_WAIT_AFTER_FIRST_RESULT)
     return wait_time
 
 
@@ -644,19 +646,19 @@ def urls_from_identifiers(identifiers: Mapping[str, str], sort_results: bool = F
                 add(plugin.get_book_url_name(id_type, id_val, url), id_type, id_val, url)
         except Exception:
             pass
-    isbn = identifiers.get('isbn', None)
+    isbn = identifiers.get('isbn')
     if isbn:
         add(isbn, 'isbn', isbn, 'https://www.worldcat.org/isbn/' + isbn)
-    doi = identifiers.get('doi', None)
+    doi = identifiers.get('doi')
     if doi:
-        add('DOI', 'doi', doi, 'https://dx.doi.org/' + doi)
-    arxiv = identifiers.get('arxiv', None)
+        add('DOI', 'doi', doi, 'https://dx.doi.org/' + doi.replace('|', ','))
+    arxiv = identifiers.get('arxiv')
     if arxiv:
         add('arXiv', 'arxiv', arxiv, 'https://arxiv.org/abs/' + arxiv)
-    oclc = identifiers.get('oclc', None)
+    oclc = identifiers.get('oclc')
     if oclc:
         add('OCLC', 'oclc', oclc, 'https://www.worldcat.org/oclc/' + oclc)
-    issn = check_issn(identifiers.get('issn', None))
+    issn = check_issn(identifiers.get('issn'))
     if issn:
         add(issn, 'issn', issn, 'https://www.worldcat.org/issn/' + issn)
     q = {'http', 'https', 'file'}
