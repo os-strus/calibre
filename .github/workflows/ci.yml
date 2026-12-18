@@ -9,7 +9,7 @@ jobs:
         runs-on: ${{ matrix.os }}
         strategy:
             matrix:
-                os: [ubuntu-latest, macos-latest, windows-latest]
+                os: [ubuntu-latest, macos-latest, windows-latest, windows-11-arm]
         steps:
             - name: Checkout source code
               uses: actions/checkout@v7.0.1
@@ -30,7 +30,7 @@ jobs:
               run:
                   python setup/unix-ci.py bootstrap
 
-            # Downloads the Camoufox browser, without which the browser
+            # Downloads the Camoucat browser, without which the browser
             # automation tests skip themselves
             - name: Download browser automation dependencies
               env:

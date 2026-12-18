@@ -32,7 +32,6 @@ from qt.core import (
     QHBoxLayout,
     QIcon,
     QImage,
-    QImageReader,
     QItemSelectionModel,
     QLabel,
     QLineEdit,
@@ -218,7 +217,7 @@ def read_theme_from_folder(path: str) -> Report:
     def g(x: str, defval: str = '') -> str:
         return metadata.get(x, defval)
 
-    theme = Theme(g('title'), g('author'), safe_int(metadata.get('version', -1)), g('description'), g('license', 'Unknown'), metadata.get('url', None))
+    theme = Theme(g('title'), g('author'), safe_int(metadata.get('version', -1)), g('description'), g('license', 'Unknown'), metadata.get('url'))
 
     ans = Report(path, name_map, extra, missing, theme, number)
     try:
@@ -299,17 +298,6 @@ def create_cover(report: Report | None = None, icons: Sequence[str] = (), cols: 
             dx = (size - nwidth) // 2
             canvas.compose(img, x + dx, y)
     return canvas.export()
-
-
-def verify_theme(report: Report) -> bool:
-    must_use_qt()
-    report.bad = bad = {}
-    for name, path in report.name_map.items():
-        reader = QImageReader(os.path.join(report.path, path))
-        img = reader.read()
-        if img.isNull():
-            bad[name] = reader.errorString()
-    return bool(bad)
 
 
 class ThemeCreateDialog(Dialog):

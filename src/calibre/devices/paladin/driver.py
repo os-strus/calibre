@@ -60,7 +60,7 @@ class PALADIN(USBMS):
         _('Comma separated list of metadata fields to turn into collections on the device. Possibilities include: ') + 'series, tags, authors',
     ]
     EXTRA_CUSTOMIZATION_DEFAULT = [
-        ', '.join(['series', 'tags']),  # ruff: ignore[static-join-to-f-string]
+        ', '.join(['series', 'tags']),  # ruff: ignore[unnecessary-str-join]
     ]
     OPT_COLLECTIONS = 0
 
@@ -137,7 +137,7 @@ class PALADIN(USBMS):
                 cursor.execute(query, t)
 
                 for i, row in enumerate(cursor):
-                    book.device_collections = bl_collections.get(row[0], None)
+                    book.device_collections = bl_collections.get(row[0])
                     thumbnail = row[1]
                     if thumbnail is not None:
                         thumbnail = self.normalize_path(prefix + thumbnail)
@@ -554,7 +554,7 @@ class PALADIN(USBMS):
                     assert book.lpath is not None  # device books always have an lpath
                     if collection not in book.device_collections:
                         book.device_collections.append(collection)
-                    if db_books.get(book.lpath, None) is None:
+                    if db_books.get(book.lpath) is None:
                         query = '''
                         INSERT INTO booktags (tag_id, book_id) values (?,?)
                         '''
